@@ -900,13 +900,79 @@ def _wrong_history(cat, prog):
                 st.divider()
 
 
+ERR_VIEWS = {"hist": ("Wrong-answer history", "Mis respuestas malas"),
+             "class": ("Class quiz misses", "Malas de clase"),
+             "list": ("Practice list", "Lista para practicar")}
+
+
+def _ordinal(n):
+    return T({1: "1st", 2: "2nd", 3: "3rd"}.get(n, f"{n}th"), {1: "1.er", 2: "2.º", 3: "3.er"}.get(n, f"{n}.º"))
+
+
+def _class_quizzes(cat, prog, on_change):
+    allq = study.class_quizzes(cat)
+    if not allq:
+        st.info(T("No class quiz misses loaded yet.", "Todavía no hay malas de quizzes de clase."))
+        return
+    titles = {x["id"]: _title(x) for x in cat.get("lessons") or []}
+    lids = ["all"] + sorted({z["lesson"] for z in allq}, key=lambda l: [x["id"] for x in cat["lessons"]].index(l)
+                            if l in titles else 99)
+    pick = st.selectbox(T("Lesson", "Clase"), lids, key="st_cq_l",
+                        format_func=lambda i: T("All lessons", "Todas las clases") if i == "all" else titles.get(i, i))
+    quizzes = study.class_quizzes(cat, None if pick == "all" else pick)
+    st.caption(T("Questions you missed on the Adelante class quizzes: your answer, the right one and why. Practice them below.",
+                 "Las preguntas que fallaste en los quizzes de clase de Adelante: tu respuesta, la correcta y por qué. Practícalas abajo."))
+    for zi, z in enumerate(quizzes):
+        hwrite(f"<div class='bz-st-stem'>{esc(T(z.get('title_en'), z.get('title_es')))}</div>")
+        tries = " · ".join(T(f"{_ordinal(t['n'])} try: {t['ok']}/{t['total']} ({t['pct']}%)",
+                             f"{_ordinal(t['n'])} intento: {t['ok']}/{t['total']} ({t['pct']}%)") for t in z.get("attempts") or [])
+        if z.get("passed"):
+            st.success(tries + T(" ✅ Passed", " ✅ ¡Aprobado!"))
+        else:
+            st.warning(tries)
+        items = z["items"]
+        twice = [r["num"] for r in items if (r.get("misses") or 0) >= 2]
+        cap = T(f"{len(items)} missed question(s)", f"{len(items)} pregunta(s) mala(s)")
+        if twice:
+            cap += T(f" · missed twice: #{', #'.join(map(str, twice))}", f" · fallada 2 veces: #{', #'.join(map(str, twice))}")
+        st.caption(cap)
+        if st.button(T(f"Practice these {len(items)}", f"Practicar estas {len(items)}"), key=f"stb_cq_go_{zi}",
+                     type="primary", width="stretch"):
+            _start_set(st.session_state, "st_err", [r["q"] for r in items], prog, on_change)
+            st.rerun()
+        for r in items:
+            q = study.q_by_id(cat, r["q"])
+            letters = "ABCD"
+            opts = dict(_choices(q))
+            if not _es() and r.get("choices_en"):
+                opts = {letters[i]: c for i, c in enumerate(r["choices_en"])}
+            stem = q.get("stem") if _es() else (r.get("stem_en") or q.get("stem"))
+            st.markdown(f"**{r['num']}. {stem}**".replace("$", "\\$"))
+            picks = r.get("picks") or []
+            n_miss = r.get("misses") or sum(1 for x in picks if x)
+            if n_miss >= 2:
+                hwrite(f"<p class='bz-st-no'>{esc(T(f'❗ Missed {n_miss} times (every try)', f'❗ Fallada {n_miss} veces (en todos los intentos)'))}</p>")
+            else:
+                hwrite(f"<p class='bz-st-meta'>{esc(T('Missed on the 1st try, right on the retake ✅', 'Fallada en el 1.er intento, bien en el 2.º ✅'))}</p>")
+            mine = next((x for x in picks if x), "")
+            corr = q.get("answer") or ""
+            hwrite(f"<p class='bz-st-no'>{esc(T('Your answer: ', 'Tu respuesta: ') + mine + ') ' + str(opts.get(mine, '')))}</p>"
+                   f"<p class='bz-st-ok'>{esc(T('Correct: ', 'Correcta: ') + corr + ') ' + str(opts.get(corr, '')))}</p>")
+            st.markdown(str(T(r.get("explain_en"), r.get("explain_es")) or "").replace("$", "\\$"))
+            if r.get("warn_es"):
+                st.warning(T(r.get("warn_en"), r.get("warn_es")))
+            st.divider()
+
+
 def _errors(cat, prog, on_change):
     st.session_state.setdefault("st_err_view", "hist")
-    view = st.segmented_control(T("View", "Ver"), ["hist", "list"], key="st_err_view",
-                                format_func=lambda k: T("Wrong-answer history", "Mis respuestas malas") if k == "hist"
-                                else T("Practice list", "Lista para practicar"))
+    view = st.segmented_control(T("View", "Ver"), list(ERR_VIEWS), key="st_err_view",
+                                format_func=lambda k: T(*ERR_VIEWS[k]))
     if (view or "hist") == "hist" and not st.session_state.get("st_err"):
         _wrong_history(cat, prog)
+        return
+    if view == "class" and not st.session_state.get("st_err"):
+        _class_quizzes(cat, prog, on_change)
         return
     eids = list((prog.get("errors") or {}).keys())
     if st.session_state.get("st_err"):

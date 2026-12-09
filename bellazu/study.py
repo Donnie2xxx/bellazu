@@ -426,6 +426,19 @@ def merge_progress(a, b):
     return out
 
 
+def class_quizzes(catalog, lesson=None):
+    """Class (Adelante) quiz records with the picks per attempt; optional lesson filter. Rows whose question is gone are dropped."""
+    qids = {q["id"] for q in (catalog or {}).get("questions") or []}
+    out = []
+    for z in (catalog or {}).get("class_quizzes") or []:
+        if lesson and z.get("lesson") != lesson:
+            continue
+        items = [r for r in z.get("items") or [] if r.get("q") in qids]
+        if items:
+            out.append(dict(z, items=items))
+    return out
+
+
 def ensure_seeded(prog, catalog):
     """Offer class-log missed items. A later catalog may add a new seed group
     without putting back items already cleared from an earlier group."""
@@ -445,7 +458,9 @@ def ensure_seeded(prog, catalog):
     new_groups = {g for _qid, g in pending}
     for qid, _group in pending:
         if qid not in prog["errors"]:
-            prog["errors"][qid] = {"n": 1, "ok_streak": 0, "pick": "", "src": "log", "last": None}
+            q = qmap.get(qid) or {}
+            prog["errors"][qid] = {"n": max(1, int(q.get("seed_n") or 1)), "ok_streak": 0,
+                                   "pick": str(q.get("seed_pick") or "")[:4], "src": "log", "last": None}
             changed = True
     if new_groups:
         groups_done |= new_groups
