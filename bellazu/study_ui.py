@@ -926,10 +926,14 @@ def _class_quizzes(cat, prog, on_change):
         hwrite(f"<div class='bz-st-stem'>{esc(T(z.get('title_en'), z.get('title_es')))}</div>")
         tries = " · ".join(T(f"{_ordinal(t['n'])} try: {t['ok']}/{t['total']} ({t['pct']}%)",
                              f"{_ordinal(t['n'])} intento: {t['ok']}/{t['total']} ({t['pct']}%)") for t in z.get("attempts") or [])
-        if z.get("passed"):
+        if not z.get("attempts"):
+            pass                                  # score not known (e.g. FIN 1 screenshots): no grade box
+        elif z.get("passed"):
             st.success(tries + T(" ✅ Passed", " ✅ ¡Aprobado!"))
         else:
             st.warning(tries)
+        if z.get("note_es"):
+            st.caption(T(z.get("note_en") or z.get("note_es"), z.get("note_es")))
         items = z["items"]
         twice = [r["num"] for r in items if (r.get("misses") or 0) >= 2]
         cap = T(f"{len(items)} missed question(s)", f"{len(items)} pregunta(s) mala(s)")
@@ -952,6 +956,8 @@ def _class_quizzes(cat, prog, on_change):
             n_miss = r.get("misses") or sum(1 for x in picks if x)
             if n_miss >= 2:
                 hwrite(f"<p class='bz-st-no'>{esc(T(f'❗ Missed {n_miss} times (every try)', f'❗ Fallada {n_miss} veces (en todos los intentos)'))}</p>")
+            elif z.get("single_try"):
+                hwrite(f"<p class='bz-st-meta'>{esc(T('Missed on the class quiz', 'Fallada en el quiz de clase'))}</p>")
             else:
                 hwrite(f"<p class='bz-st-meta'>{esc(T('Missed on the 1st try, right on the retake ✅', 'Fallada en el 1.er intento, bien en el 2.º ✅'))}</p>")
             mine = next((x for x in picks if x), "")
