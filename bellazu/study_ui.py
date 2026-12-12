@@ -57,6 +57,7 @@ _TTS = st.components.v2.component("bz_study_tts", css=TTS_CSS, js=TTS_JS)
 SECTIONS = [
     ("plan", "Plan", "Plan"),
     ("manual", "Manual", "Manual"),
+    ("math", "Math", "Matemáticas"),
     ("cards", "Cards", "Tarjetas"),
     ("quiz", "Quiz", "Cuestionario"),
     ("tf", "True/False", "Verdadero/Falso"),
@@ -470,6 +471,8 @@ RUN_LABELS = {  # rk: (EN noun, ES noun, ES with article)
     "tf": ("true/false round", "verdadero/falso", "un verdadero/falso"),
     "err": ("missed-items practice", "práctica de errores", "una práctica de errores"),
     "esc": ("scenario practice", "escenario", "un escenario"),
+    "math": ("math practice", "práctica de matemáticas", "una práctica de matemáticas"),
+    "mexam": ("math exam", "examen de matemáticas", "un examen de matemáticas"),
 }
 
 
@@ -497,6 +500,9 @@ def _run_resume_card(prog, on_change, rk):
         if rk == "exam":
             ss.st_exam_end = time.time() + int(rec.get("left") if rec.get("left") is not None else 3600)   # the clock paused while away
             ss.st_exam_over = False
+        if rk == "mexam" and rec.get("left") is not None:             # optional timer, paused while away
+            ss.st_mexam_end = time.time() + int(rec["left"])
+            ss.st_mexam_over = False
         return True
     if c2.button(T("Start new", "Empezar nuevo"), key=f"stb_{rk}_fresh", width="stretch"):
         _run_drop(prog, on_change, rk)
@@ -854,6 +860,7 @@ def _tutor(cat, prog, on_change):
 MODE_LABELS = {  # mode: (EN, ES)
     "exam": ("Mock exam", "Simulacro"), "quiz": ("Quiz", "Cuestionario"), "tf": ("True/False", "Verdadero/Falso"),
     "err": ("Missed-items practice", "Práctica de errores"), "esc": ("Scenario", "Escenario"), "tutor": ("Tutor", "Modo tutor"),
+    "math": ("Math practice", "Práctica de matemáticas"), "mexam": ("Math exam", "Examen de matemáticas"),
 }
 
 
@@ -1078,6 +1085,278 @@ def _escenario(cat, prog, on_change):
              title=T("Scenario", "Escenario"), allow_leave=True)
 
 
+
+# ------------------------------------------------------------------ Matemáticas (2026-12-12)
+def _math_cards(blocks):
+    """Split a topic's blocks into one list per formula card (each starts with its 'h' block)."""
+    cards, cur = [], None
+    for b in blocks or []:
+        if b.get("t") == "h":
+            cur = [b]
+            cards.append(cur)
+        elif cur is not None:
+            cur.append(b)
+    return cards
+
+
+def _math_topic_pick(cat, key, include_all=True):
+    topics = study.math_topics(cat)
+    ids = (["all"] if include_all else []) + [t for t, _ in topics]
+    names = dict(topics)
+    names["all"] = T("All topics", "Todos los temas")
+    if st.session_state.get(key) not in ids:
+        st.session_state[key] = ids[0]
+    pick = st.selectbox(T("Topic", "Tema"), ids, key=key,
+                        format_func=lambda i: names["all"] if i == "all" else f"{i}. {names[i]}")
+    return None if pick == "all" else pick
+
+
+def _math_formulas(cat, les):
+    st.caption(T("Each formula has its class example and a memory tip. A ⚠️ note means the class notes disagree or have a typo.",
+                 "Cada fórmula trae su ejemplo de la clase y un truco para recordar. Una nota ⚠️ avisa si las notas no coinciden o traen un error."))
+    letter = _math_topic_pick(cat, "st_math_t")
+    secs = {(s.get("h") or "?")[0]: s for s in les.get("sections") or []}
+    shown = [letter] if letter else [t for t, _ in study.math_topics(cat)]
+    for L in shown:
+        sec = secs.get(L)
+        if not sec:
+            continue
+        cards = _math_cards(sec.get("blocks"))
+        if letter:
+            hwrite(f"<div class='bz-hello' style='font-size:1.05rem'>{esc(sec.get('h'))}</div>")
+            for c in cards:
+                with st.container(border=True):
+                    _render_blocks(c)
+        else:
+            with st.expander(sec.get("h"), expanded=False):
+                for c in cards:
+                    with st.container(border=True):
+                        _render_blocks(c)
+    if les.get("claves") and not letter:
+        hwrite(f"<div class='bz-st-box'><div class='k'>{esc(T('Key points to memorize', 'Puntos clave para memorizar'))}</div>"
+               + "".join(f"<p>{esc(c)}</p>" for c in les["claves"]) + "</div>")
+    if letter:
+        st.button(T("Practice this topic", "Practicar este tema"), key="stb_math_go_practice", type="primary", width="stretch",
+                  on_click=lambda: st.session_state.update(st_math_v="practice"))
+
+
+def _math_practice(cat, prog, on_change):
+    ss = st.session_state
+    letter = _math_topic_pick(cat, "st_math_t")
+    pool = study.math_questions(cat, letter)
+    ss.setdefault("st_math_n", 10)
+    n = st.selectbox(T("How many problems", "Cuántos problemas"), [5, 10, 15], key="st_math_n")
+    st.caption(T(f"{len(pool)} problems in this topic. After each answer you see if it was right and the solution step by step. "
+                 "Problems marked «(para practicar, no viene de la clase)» are made up by BellaZu with the formulas from your sheet.",
+                 f"{len(pool)} problemas en este tema. Después de cada respuesta ves si estuvo bien y la solución paso a paso. "
+                 "Los marcados «(para practicar, no viene de la clase)» los armó BellaZu con las fórmulas de tu hoja."))
+    if not pool:
+        st.info(T("No problems here yet.", "Aún no hay problemas aquí."))
+        return
+    if st.button(T("Start practice", "Empezar práctica"), key="stb_math_go", type="primary", width="stretch"):
+        picked = study.pick_questions(cat, prog, lesson=study.MATH_LESSON, kind="mc", n=min(int(n), len(pool)),
+                                      topic=letter, seed=str(time.time()))
+        _start_set(ss, "st_math", [q["id"] for q in picked], prog, on_change)
+        st.rerun()
+    _run_set(cat, prog, on_change, key="st_math", kind="mc", title=T("Math practice", "Práctica de matemáticas"), allow_leave=True)
+
+
+@st.fragment(run_every=1)
+def _mexam_clock():
+    end = st.session_state.get("st_mexam_end")
+    if not end or st.session_state.get("st_mexam_over"):
+        return
+    left = int(end - time.time())
+    if left <= 0:
+        st.session_state.st_mexam_over = True
+        st.warning(T("Time is up. Your answers are being scored.", "Se acabó el tiempo. Se están calificando las respuestas."))
+        st.rerun()
+        return
+    m, s = divmod(max(left, 0), 60)
+    st.caption(T(f"Time left: {m:02d}:{s:02d}", f"Tiempo restante: {m:02d}:{s:02d}"))
+
+
+def _mexam_left():
+    end = st.session_state.get("st_mexam_end")
+    return max(0, int(end - time.time())) if end else None
+
+
+def _finish_mexam(cat, prog, on_change, data):
+    ss = st.session_state
+    for qid in data["ids"]:
+        q = study.q_by_id(cat, qid)
+        if not q:
+            continue
+        pick = data["answers"].get(qid) or ""
+        ok, correct = study.grade_answer(q, pick)
+        study.record_answer(prog, q, pick, ok)                      # counts in the stats and in Mis errores when wrong
+        if not ok:
+            study.log_wrong(prog, q, pick, correct, "mexam", data.get("t0") or 0)   # and in Mis respuestas malas
+    n_ok = sum(1 for qid in data["ids"] if study.grade_answer(study.q_by_id(cat, qid), data["answers"].get(qid) or "")[0])
+    study.record_quiz_score(prog, study.MATH_LESSON, "mc", study.score_pct(n_ok, len(data["ids"])))
+    study.note_activity(prog)
+    data["done"] = True
+    ss.pop("st_mexam_end", None)
+    ss.pop("st_mexam_over", None)
+    _run_drop(prog, on_change, "mexam")
+    on_change()
+
+
+def _mexam_results(cat, prog, data):
+    ids = data["ids"]
+    rows = []
+    for qid in ids:
+        q = study.q_by_id(cat, qid)
+        if q:
+            pick = data["answers"].get(qid) or ""
+            ok, correct = study.grade_answer(q, pick)
+            rows.append((q, pick, ok, correct))
+    n_ok = sum(1 for r in rows if r[2])
+    total = len(rows)
+    pct = study.score_pct(n_ok, total)
+    st.success(T(f"Score: {n_ok} of {total} ({pct}%)", f"Puntaje: {n_ok} de {total} ({pct}%)"))
+    target = int(prog.get("target") or 75)
+    st.caption(T(f"Target {target}%: {'met' if study.meets_score(n_ok, total, target) else 'not met'}",
+                 f"Meta {target}%: {'alcanzada' if study.meets_score(n_ok, total, target) else 'no alcanzada'}"))
+    names = dict(study.math_topics(cat))
+    by = {}
+    for q, _p, ok, _c in rows:
+        a = by.setdefault(q.get("topic") or "?", [0, 0])
+        a[1] += 1
+        a[0] += 1 if ok else 0
+    lines = [f"|{T('Topic', 'Tema')}|{T('Correct', 'Correctas')}|", "|---|---|"]
+    for L in sorted(by):
+        lines.append(f"|{L}. {names.get(L, '')}|{by[L][0]} / {by[L][1]}|")
+    st.markdown("\n".join(lines))
+    missed = [r for r in rows if not r[2]]
+    if missed:
+        st.caption(T(f"{len(missed)} missed: they are now in «Missed items» (practice list and wrong-answer history).",
+                     f"{len(missed)} fallada(s): ya están en «Mis errores» (lista para practicar y respuestas malas)."))
+    st.markdown(f"**{T('Every problem, with the step-by-step solution', 'Cada problema, con su solución paso a paso')}**")
+    for n_, (q, pick, ok, correct) in enumerate(rows, 1):
+        opts = dict(_choices(q))
+        L = q.get("topic") or ""
+        st.markdown(f"**{n_}. {'✅' if ok else '❌'} {T('Topic', 'Tema')} {L}: {names.get(L, '')}**")
+        st.markdown(q.get("stem", "").replace("$", "\\$"))
+        mine = f"{pick}) {opts.get(pick, '')}" if pick else T("(no answer)", "(sin responder)")
+        st.markdown((T("Your answer: ", "Tu respuesta: ") + mine + "  \n" + T("Correct: ", "Correcta: ") + f"{correct}) {opts.get(correct, '')}").replace("$", "\\$"))
+        _explain(q, ok, correct)
+        st.divider()
+
+
+def _math_exam(cat, prog, on_change):
+    ss = st.session_state
+    data = ss.get("st_mexam")
+    pool_n = len(study.math_questions(cat))
+    if data and data.get("done"):
+        _mexam_results(cat, prog, data)
+        if st.button(T("Take another math exam", "Hacer otro examen de matemáticas"), key="stb_mexam_again", type="primary", width="stretch"):
+            ss.pop("st_mexam", None)
+            st.rerun()
+        return
+    if not data or not data.get("ids"):
+        if _run_resume_card(prog, on_change, "mexam"):
+            st.rerun()
+        st.caption(T(
+            f"Math exam: problems from all 8 topics (A–H), multiple choice A–D, drawn at random from a bank of {pool_n} and shuffled. "
+            "Answer all of them, then press Submit. You see your score, your answer vs. the correct one and the step-by-step solution. "
+            "The ones you miss go to «Missed items». The timer is optional.",
+            f"Examen de matemáticas: problemas de los 8 temas (A–H), selección múltiple A–D, sacados al azar de un banco de {pool_n} y en orden mezclado. "
+            "Contesta todos y luego pulsa Entregar. Verás tu puntaje, tu respuesta contra la correcta y la solución paso a paso. "
+            "Los que falles van a «Mis errores». El reloj es opcional."))
+        ss.setdefault("st_mexam_n", 24)
+        n = st.select_slider(T("Problems", "Problemas"), options=[8, 16, 24], key="st_mexam_n")
+        timed = st.toggle(T("Use a timer (optional)", "Usar reloj (opcional)"), key="st_mexam_timed")
+        minutes = 0
+        if timed:
+            ss.setdefault("st_mexam_min", 30)
+            minutes = st.select_slider(T("Minutes", "Minutos"), options=[15, 20, 30, 45, 60], key="st_mexam_min")
+        if st.button(T("Start math exam", "Empezar examen de matemáticas"), key="stb_mexam_go", type="primary", width="stretch"):
+            picked = study.math_exam(cat, prog, int(n))
+            if not picked:
+                st.info(T("No math problems yet.", "Aún no hay problemas de matemáticas."))
+                return
+            ss.st_mexam = {"ids": [q["id"] for q in picked], "i": 0, "answers": {}, "done": False, "n": len(picked),
+                           "t0": study_now(), "rec": []}
+            if timed:
+                ss.st_mexam_end = time.time() + int(minutes) * 60
+                ss.st_mexam_over = False
+            else:
+                ss.pop("st_mexam_end", None)
+                ss.pop("st_mexam_over", None)
+            _run_put(prog, on_change, "mexam", ss.st_mexam, left=(int(minutes) * 60 if timed else None))
+            st.rerun()
+        return
+
+    if ss.get("st_mexam_over") and not data.get("done"):
+        _finish_mexam(cat, prog, on_change, data)
+        st.rerun()
+        return
+    ids = data["ids"]
+    if ss.get("st_mexam_end"):
+        _mexam_clock()
+    done_n = sum(1 for qid in ids if data["answers"].get(qid))
+    st.caption(T(f"{len(ids)} problems · answered {done_n} of {len(ids)}. Each answer is saved as you go.",
+                 f"{len(ids)} problemas · contestados {done_n} de {len(ids)}. Cada respuesta se guarda al momento."))
+    changed = False
+    for n_, qid in enumerate(ids, 1):
+        q = study.q_by_id(cat, qid)
+        if not q:
+            continue
+        key = f"stm_ex_{data.get('t0') or 0}_{n_}"
+        if key not in ss and data["answers"].get(qid):
+            ss[key] = data["answers"][qid]
+        hwrite(f"<div class='bz-st-stem'>{n_}. {esc(q.get('stem'))}</div>")
+        opts = _choices(q)
+        texts = dict(opts)
+        st.radio(f"{n_}", [L for L, _ in opts], index=None, key=key, label_visibility="collapsed",
+                 format_func=lambda L, texts=texts: f"{L}) {texts.get(L, '')}".replace("$", "\\$"))
+        v = ss.get(key) or ""
+        if data["answers"].get(qid, "") != v:
+            data["answers"][qid] = v
+            changed = True
+    if changed:
+        _run_put(prog, on_change, "mexam", data, left=_mexam_left())
+    left_n = len(ids) - sum(1 for qid in ids if data["answers"].get(qid))
+    if left_n:
+        st.warning(T(f"{left_n} problem(s) without an answer. They count as wrong if you submit now.",
+                     f"Te faltan {left_n} problema(s) por contestar. Cuentan como malos si entregas ahora."))
+    if st.button(T("Submit exam", "Entregar examen"), key="stb_mexam_submit", type="primary", width="stretch"):
+        _finish_mexam(cat, prog, on_change, data)
+        st.rerun()
+    if st.button(T("Quit without grading", "Salir sin calificar"), key="stb_mexam_leave", type="tertiary"):
+        for k in [k for k in ss if str(k).startswith("stm_ex_")]:
+            ss.pop(k, None)
+        for k in ("st_mexam", "st_mexam_end", "st_mexam_over"):
+            ss.pop(k, None)
+        _run_drop(prog, on_change, "mexam")
+        st.rerun()
+
+
+def _math(cat, prog, on_change):
+    ss = st.session_state
+    les = study.lesson_map(cat).get(study.MATH_LESSON)
+    if not les:
+        st.info(T("Math is not in this study catalog yet.", "Matemáticas todavía no está en este catálogo."))
+        return
+    cnt = len(study.math_questions(cat))
+    hwrite("<p class='bz-st-meta'>" + esc(T(
+        f"Formulas from your math sheet (topics A–H), {cnt} practice problems and a math exam. Everything in Spanish; the buttons follow your language.",
+        f"Las fórmulas de tu hoja de matemáticas (temas A–H), {cnt} problemas de práctica y un examen de matemáticas.")) + "</p>")
+    ss.setdefault("st_math_v", "formulas")
+    view = st.segmented_control(T("What do you want to do?", "¿Qué quieres hacer?"), ["formulas", "practice", "exam"], key="st_math_v",
+                                format_func=lambda k: {"formulas": T("Formulas", "Fórmulas"), "practice": T("Practice", "Practicar"),
+                                                       "exam": T("Math exam", "Examen de math")}[k])
+    view = view or "formulas"
+    if view == "formulas":
+        _math_formulas(cat, les)
+    elif view == "practice":
+        _math_practice(cat, prog, on_change)
+    else:
+        _math_exam(cat, prog, on_change)
+
+
+
 def render(*, progress, on_change, passcode):
     _css()
     cat = study.load(passcode)
@@ -1111,6 +1390,8 @@ def render(*, progress, on_change, passcode):
         _plan(cat, prog, on_change)
     elif sec == "manual":
         _manual(cat, prog, on_change)
+    elif sec == "math":
+        _math(cat, prog, on_change)
     elif sec == "cards":
         _cards(cat, prog, on_change)
     elif sec == "quiz":

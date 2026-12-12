@@ -234,7 +234,7 @@ def norm_progress(d):
 
 
 WRONG_LOG_MAX = 800
-WRONG_MODES = ("exam", "quiz", "tf", "err", "esc", "tutor")
+WRONG_MODES = ("exam", "quiz", "tf", "err", "esc", "tutor", "math", "mexam")
 
 
 def _norm_wrong_log(raw):
@@ -290,7 +290,7 @@ def wrong_attempts(prog):
     return rows
 
 
-RUN_KINDS = ("exam", "quiz", "tf", "err", "esc")
+RUN_KINDS = ("exam", "quiz", "tf", "err", "esc", "math", "mexam")
 
 
 def _norm_runs(raw):
@@ -508,15 +508,59 @@ def lesson_map(catalog):
     return {x["id"]: x for x in (catalog or {}).get("lessons") or []}
 
 
-def questions_for(catalog, lesson=None, kind=None):
+def questions_for(catalog, lesson=None, kind=None, topic=None):
     out = []
     for q in (catalog or {}).get("questions") or []:
         if lesson and q.get("lesson") != lesson:
             continue
         if kind and q.get("kind") != kind:
             continue
+        if topic and q.get("topic") != topic:
+            continue
         out.append(q)
     return out
+
+
+MATH_LESSON = "mate"
+
+
+def math_topics(catalog):
+    """[(letter, title)] of the Matemáticas lesson (A-H), [] when the catalog has none."""
+    les = lesson_map(catalog).get(MATH_LESSON) or {}
+    return [(t["letter"], t["title"]) for t in les.get("math_topics") or []]
+
+
+def math_questions(catalog, topic=None):
+    return questions_for(catalog, MATH_LESSON, "mc", topic)
+
+
+def math_exam(catalog, prog, n=24, seed=None):
+    """Math exam: n multiple-choice problems drawn evenly from topics A-H (a bigger pool than n), unseen ones first,
+    then shuffled so the order is random. A fresh seed per attempt gives a different exam each time."""
+    topics = [t for t, _ in math_topics(catalog)]
+    pools = {t: math_questions(catalog, t) for t in topics}
+    pools = {t: v for t, v in pools.items() if v}
+    if not pools:
+        return []
+    rng = random.Random(seed if seed is not None else random.random())
+    qs = (prog or {}).get("qs") or {}
+    eids = set((prog or {}).get("errors") or {})
+    order = list(pools)
+    rng.shuffle(order)
+    for t in order:
+        v = pools[t]
+        rng.shuffle(v)
+        # missed ones first, then the least practiced ones
+        v.sort(key=lambda q: (0 if q["id"] in eids else 1, int((qs.get(q["id"]) or {}).get("n") or 0)))
+    picked, i = [], 0
+    n = min(int(n), sum(len(v) for v in pools.values()))
+    while len(picked) < n:
+        t = order[i % len(order)]
+        if pools[t]:
+            picked.append(pools[t].pop(0))
+        i += 1
+    rng.shuffle(picked)
+    return picked
 
 
 def scenarios(catalog):
@@ -683,8 +727,8 @@ def mark_manual(prog, lesson):
     ls["manual"] = True
 
 
-def pick_questions(catalog, prog, *, lesson=None, kind="mc", n=10, prefer_errors=True, seed=None):
-    pool = questions_for(catalog, lesson, kind)
+def pick_questions(catalog, prog, *, lesson=None, kind="mc", n=10, prefer_errors=True, seed=None, topic=None):
+    pool = questions_for(catalog, lesson, kind, topic)
     if not pool:
         return []
     errs = []
@@ -692,7 +736,7 @@ def pick_questions(catalog, prog, *, lesson=None, kind="mc", n=10, prefer_errors
     eids = set((prog or {}).get("errors") or {})
     for q in pool:
         (errs if (prefer_errors and q["id"] in eids) else rest).append(q)
-    rng = random.Random(seed if seed is not None else (today() + str(n) + (lesson or "") + (kind or "any")))
+    rng = random.Random(seed if seed is not None else (today() + str(n) + (lesson or "") + (kind or "any") + (topic or "")))
     rng.shuffle(errs)
     # mix lessons when lesson is None
     if lesson is None:
