@@ -199,12 +199,42 @@ def _stem(q):
     hwrite(f"<div class='bz-st-stem'>{esc(q.get('stem'))}{badge}</div>")
 
 
-def _explain(q, ok, correct):
-    klass = "bz-st-ok" if ok else "bz-st-no"
-    label = T("Correct", "Correcto") if ok else T(f"Not quite. The answer is {correct}.", f"Casi. La respuesta es {correct}.")
-    hwrite(f"<p class='{klass}'>{esc(label)}</p>")
-    if q.get("explain"):
-        st.markdown((q.get("explain") or "").replace("$", "\\$"))
+_MISSING = object()   # the chosen answer is not known (old saved records): show only the correct one
+
+
+def _opt_text(letter, opts):
+    """'A' + options -> 'A) text' (just the letter if the option text is unknown)."""
+    letter = str(letter or "").strip()
+    text = str(opts.get(letter, "") or "").strip()
+    return f"{letter}) {text}" if text else letter
+
+
+def _answer_lines(q, pick, correct, opts=None):
+    """Wrong-answer correction, as HTML: ❌ Tu respuesta: A) ... / ✅ Respuesta correcta: D) ...
+    pick=_MISSING (unknown) leaves out the 'your answer' line; pick '' means the question was left unanswered."""
+    opts = dict(_choices(q)) if opts is None else opts
+    parts = []
+    if pick is not _MISSING:
+        mine = _opt_text(pick, opts) if pick else T("(no answer)", "(sin responder)")
+        parts.append(f"<p class='bz-st-no'>{esc('❌ ' + T('Your answer: ', 'Tu respuesta: ') + mine)}</p>")
+    parts.append(f"<p class='bz-st-ok'>{esc('✅ ' + T('Correct answer: ', 'Respuesta correcta: ') + _opt_text(correct, opts))}</p>")
+    return "".join(parts)
+
+
+def _explain_body(text):
+    if text:
+        hwrite(f"<p class='bz-st-meta' style='margin:6px 0 2px'><b>{esc(T('Explanation:', 'Explicación:'))}</b></p>")
+        st.markdown(str(text).replace("$", "\\$"))
+
+
+def _explain(q, ok, correct, pick=_MISSING):
+    if ok:
+        hwrite(f"<p class='bz-st-ok'>{esc(T('Correct', 'Correcto'))}</p>")
+        if q.get("explain"):
+            st.markdown((q.get("explain") or "").replace("$", "\\$"))
+        return
+    hwrite(_answer_lines(q, pick, correct))
+    _explain_body(q.get("explain"))
 
 
 # ------------------------------------------------------------------ sections
@@ -542,10 +572,10 @@ def _run_set(cat, prog, on_change, *, key, kind, title, allow_leave=False):
             q = study.q_by_id(cat, qid)
             if not q:
                 continue
-            pick = data["answers"].get(qid)
-            good, correct = study.grade_answer(q, pick)
+            pick = data["answers"].get(qid, _MISSING)
+            good, correct = study.grade_answer(q, None if pick is _MISSING else pick)
             st.markdown(f"**{n}. {q.get('stem')}**")
-            _explain(q, good, correct)
+            _explain(q, good, correct, pick)
             st.divider()
         if st.button(T("Practice again", "Practicar de nuevo"), key=f"b{key}_again"):
             ss.pop(key, None)
@@ -585,7 +615,7 @@ def _run_set(cat, prog, on_change, *, key, kind, title, allow_leave=False):
     pending = data.get("pending")
     if pending and pending.get("i") == i:
         ok, correct = pending["ok"], pending["correct"]
-        _explain(q, ok, correct)
+        _explain(q, ok, correct, (data.get("answers") or {}).get(q["id"], _MISSING))
         if st.button(T("Next", "Siguiente"), key=f"b{key}_next", type="primary", width="stretch"):
             data["pending"] = None
             data["i"] = i + 1
@@ -711,13 +741,14 @@ def _exam(cat, prog, on_change):
                 q = study.q_by_id(cat, qid)
                 if not q:
                     continue
-                pick = data["answers"].get(qid)
-                good, correct = study.grade_answer(q, pick)
-                chose = pick or "—"
+                pick = data["answers"].get(qid, _MISSING)
+                good, correct = study.grade_answer(q, None if pick is _MISSING else pick)
+                chose = (pick or "—") if pick is not _MISSING else "—"
                 st.markdown(f"**{n_}. {q.get('stem')}**")
-                st.caption(T(f"Your answer: {chose} · Correct: {correct}", f"Su respuesta: {chose} · Correcta: {correct}"))
+                if good:
+                    st.caption(T(f"Your answer: {chose} · Correct: {correct}", f"Su respuesta: {chose} · Correcta: {correct}"))
                 _show_scenario(cat, q, expanded=False)
-                _explain(q, good, correct)
+                _explain(q, good, correct, pick)
                 st.divider()
         if not data and _run_resume_card(prog, on_change, "exam"):
             st.rerun()
@@ -850,7 +881,7 @@ def _tutor(cat, prog, on_change):
                 state["correct"] = correct
                 st.rerun()
     else:
-        _explain(q, state.get("ok"), state.get("correct"))
+        _explain(q, state.get("ok"), state.get("correct"), state["pick"] if state.get("pick") is not None else _MISSING)
         if st.button(T("Another question", "Otra pregunta"), key="stb_tu_next", type="primary", width="stretch"):
             picked = study.pick_questions(cat, prog, lesson=lid, kind=None, n=1)
             ss.st_tutor = {"id": picked[0]["id"], "hints": 0, "pick": None} if picked else None
@@ -896,13 +927,10 @@ def _wrong_history(cat, prog):
                     continue
                 st.markdown(f"**{n}. {q.get('stem')}**".replace("$", "\\$"))
                 opts = dict(_choices(q))
-                mine = e.get("p") or ""
-                mine_t = f"{mine}) {opts.get(mine, '')}" if mine else T("(no answer)", "(sin responder)")
-                corr = e.get("c") or ""
-                hwrite(f"<p class='bz-st-no'>{esc(T('Your answer: ', 'Tu respuesta: ') + mine_t)}</p>"
-                       f"<p class='bz-st-ok'>{esc(T('Correct: ', 'Correcta: ') + corr + ') ' + str(opts.get(corr, '')))}</p>")
-                if q.get("explain"):
-                    st.markdown((q.get("explain") or "").replace("$", "\\$"))
+                mine = e["p"] if "p" in e else _MISSING     # old entries without the pick: show only the correct one
+                corr = e.get("c") or study.grade_answer(q, None)[1]
+                hwrite(_answer_lines(q, mine, corr, opts))
+                _explain_body(q.get("explain"))
                 st.caption(_fmt_when(e.get("t")))
                 st.divider()
 
@@ -969,9 +997,8 @@ def _class_quizzes(cat, prog, on_change):
                 hwrite(f"<p class='bz-st-meta'>{esc(T('Missed on the 1st try, right on the retake ✅', 'Fallada en el 1.er intento, bien en el 2.º ✅'))}</p>")
             mine = next((x for x in picks if x), "")
             corr = q.get("answer") or ""
-            hwrite(f"<p class='bz-st-no'>{esc(T('Your answer: ', 'Tu respuesta: ') + mine + ') ' + str(opts.get(mine, '')))}</p>"
-                   f"<p class='bz-st-ok'>{esc(T('Correct: ', 'Correcta: ') + corr + ') ' + str(opts.get(corr, '')))}</p>")
-            st.markdown(str(T(r.get("explain_en"), r.get("explain_es")) or "").replace("$", "\\$"))
+            hwrite(_answer_lines(q, mine if mine else _MISSING, corr, opts))   # pick not recorded: only the correct one
+            _explain_body(T(r.get("explain_en"), r.get("explain_es")))
             if r.get("warn_es"):
                 st.warning(T(r.get("warn_en"), r.get("warn_es")))
             st.divider()
@@ -1238,9 +1265,13 @@ def _mexam_results(cat, prog, data):
         L = q.get("topic") or ""
         st.markdown(f"**{n_}. {'✅' if ok else '❌'} {T('Topic', 'Tema')} {L}: {names.get(L, '')}**")
         st.markdown(q.get("stem", "").replace("$", "\\$"))
-        mine = f"{pick}) {opts.get(pick, '')}" if pick else T("(no answer)", "(sin responder)")
-        st.markdown((T("Your answer: ", "Tu respuesta: ") + mine + "  \n" + T("Correct: ", "Correcta: ") + f"{correct}) {opts.get(correct, '')}").replace("$", "\\$"))
-        _explain(q, ok, correct)
+        if ok:
+            mine = f"{pick}) {opts.get(pick, '')}" if pick else T("(no answer)", "(sin responder)")
+            st.markdown((T("Your answer: ", "Tu respuesta: ") + mine + "  \n" + T("Correct: ", "Correcta: ") + f"{correct}) {opts.get(correct, '')}").replace("$", "\\$"))
+            _explain(q, ok, correct)
+        else:
+            hwrite(_answer_lines(q, pick, correct, opts))
+            _explain_body(q.get("explain"))
         st.divider()
 
 

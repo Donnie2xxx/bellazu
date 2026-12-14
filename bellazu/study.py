@@ -255,6 +255,8 @@ def _norm_wrong_log(raw):
         if k in seen:
             continue
         seen.add(k)
+        if "p" not in e:
+            r.pop("p")            # older record without the chosen letter: the review shows only the correct answer
         out.append(r)
     out.sort(key=lambda r: (r["t"], r["q"]))
     return out[-WRONG_LOG_MAX:]
