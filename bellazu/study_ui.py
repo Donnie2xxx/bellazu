@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html as H
 import time
+from datetime import datetime
 
 import streamlit as st
 
@@ -65,6 +66,7 @@ SECTIONS = [
     ("exam", "Mock exam", "Simulacro"),
     ("tutor", "Tutor mode", "Modo tutor"),
     ("errors", "Missed items", "Mis errores"),
+    ("results", "My results", "Mis resultados"),
     ("podcast", "Podcast", "Podcast"),
 ]
 
@@ -458,6 +460,10 @@ def _run_put(prog, on_change, rk, data, left=None):
     if pend:
         rec["pending"] = {"i": int(pend.get("i") or 0), "ok": bool(pend.get("ok")), "correct": str(pend.get("correct") or "")}
     prog.setdefault("runs", {})[rk] = rec
+    if not data.get("t0"):
+        data["t0"] = rec["t"]
+    rec["t0"] = int(data["t0"])
+    study.attempt_put(prog, rk, data, t=rec["t"])          # «Mis resultados»: kept even after a new attempt replaces it
     on_change()
 
 
@@ -514,30 +520,46 @@ def _run_resume_card(prog, on_change, rk):
     en, es_n, es_a = RUN_LABELS[rk]
     m = len(rec["ids"])
     n = min(int(rec.get("i") or 0) + 1, m)
-    st.info(T(f"You have an unfinished {en}: question {n} of {m}. Your answers so far are saved.",
-              f"Tienes {es_a} sin terminar: pregunta {n} de {m}. Tus respuestas hasta ahora están guardadas."))
+    done_n = sum(1 for q in rec["ids"] if (rec.get("answers") or {}).get(q))
+    st.info(T(f"You have an unfinished {en}: {done_n} of {m} answered. Your answers so far are saved.",
+              f"Tienes {es_a} sin terminar: {done_n} de {m} contestadas. Tus respuestas hasta ahora están guardadas."))
     c1, c2 = st.columns(2)
-    if c1.button(T(f"Continue {en} (question {n} of {m})", f"Continuar {es_n} (pregunta {n} de {m})"),
-                 key=f"stb_{rk}_resume", type="primary", width="stretch"):
-        ss = st.session_state
-        data = {"ids": list(rec["ids"]), "i": int(rec.get("i") or 0), "answers": dict(rec.get("answers") or {}),
-                "done": False, "n": len(rec["ids"])}
-        if rec.get("pending"):
-            data["pending"] = dict(rec["pending"])
-        data["t0"] = int(rec.get("t0") or 0)
-        data["rec"] = list(rec.get("rec") or [])
-        ss["st_" + rk] = data
-        if rk == "exam":
-            ss.st_exam_end = time.time() + int(rec.get("left") if rec.get("left") is not None else 3600)   # the clock paused while away
-            ss.st_exam_over = False
-        if rk == "mexam" and rec.get("left") is not None:             # optional timer, paused while away
-            ss.st_mexam_end = time.time() + int(rec["left"])
-            ss.st_mexam_over = False
+    lbl = T(f"Continue {en} ({done_n} of {m} answered)", f"Continuar {es_n} ({done_n} de {m} contestadas)")
+    if rk not in ("mexam",):
+        lbl = T(f"Continue {en} (question {n} of {m})", f"Continuar {es_n} (pregunta {n} de {m})")
+    if c1.button(lbl, key=f"stb_{rk}_resume", type="primary", width="stretch"):
+        _run_load(rk, rec)
         return True
+    st.caption(T("Starting a new one does not erase this one: it stays in «My results» with every answer.",
+                 "Empezar otro no borra este: se queda en «Mis resultados» con todas tus respuestas."))
     if c2.button(T("Start new", "Empezar nuevo"), key=f"stb_{rk}_fresh", width="stretch"):
         _run_drop(prog, on_change, rk)
         return True
     return False
+
+
+def _run_load(rk, rec):
+    """Put a saved attempt back on screen (resume card and «Mis resultados» → Continuar)."""
+    ss = st.session_state
+    data = {"ids": list(rec["ids"]), "i": int(rec.get("i") or 0), "answers": dict(rec.get("answers") or {}),
+            "done": False, "n": len(rec["ids"])}
+    if rec.get("pending"):
+        data["pending"] = dict(rec["pending"])
+    data["t0"] = int(rec.get("t0") or 0)
+    data["rec"] = list(rec.get("rec") or [])
+    ss["st_" + rk] = data
+    if rk == "exam":
+        ss.st_exam_end = time.time() + int(rec.get("left") if rec.get("left") is not None else 3600)   # the clock paused while away
+        ss.st_exam_over = False
+    if rk == "mexam":
+        for k in [k for k in ss if str(k).startswith("stm_ex_")]:
+            ss.pop(k, None)
+        if rec.get("left") is not None:             # optional timer, paused while away
+            ss.st_mexam_end = time.time() + int(rec["left"])
+            ss.st_mexam_over = False
+        else:
+            ss.pop("st_mexam_end", None)
+            ss.pop("st_mexam_over", None)
 
 
 def _start_set(ss, key, ids, prog=None, on_change=None):
@@ -599,8 +621,9 @@ def _run_set(cat, prog, on_change, *, key, kind, title, allow_leave=False):
         if len(lesson_ids) == 1:
             study.record_quiz_score(prog, next(iter(lesson_ids)), kind, pct)
         study.note_activity(prog)
-        on_change()
         data["done"] = True
+        study.attempt_put(prog, rk, data, done=True)
+        on_change()
         _run_drop(prog, on_change, rk)
         st.rerun()
         return
@@ -826,8 +849,9 @@ def _finish_exam(cat, prog, on_change, data):
         if q and not ok:                        # skipped / unanswered (or answered before per-answer saving)
             study.log_wrong(prog, q, pick, correct, "exam", data.get("t0") or 0)
     study.note_activity(prog)
-    on_change()
     data["done"] = True
+    study.attempt_put(prog, "exam", data, done=True)
+    on_change()
     st.session_state.st_exam_over = True
     _run_drop(prog, on_change, "exam")
 
@@ -1223,6 +1247,7 @@ def _finish_mexam(cat, prog, on_change, data):
     study.record_quiz_score(prog, study.MATH_LESSON, "mc", study.score_pct(n_ok, len(data["ids"])))
     study.note_activity(prog)
     data["done"] = True
+    study.attempt_put(prog, "mexam", data, done=True)
     ss.pop("st_mexam_end", None)
     ss.pop("st_mexam_over", None)
     _run_drop(prog, on_change, "mexam")
@@ -1375,17 +1400,90 @@ def _math(cat, prog, on_change):
         f"Formulas from your math sheet (topics A–H), {cnt} practice problems and a math exam. Everything in Spanish; the buttons follow your language.",
         f"Las fórmulas de tu hoja de matemáticas (temas A–H), {cnt} problemas de práctica y un examen de matemáticas.")) + "</p>")
     ss.setdefault("st_math_v", "formulas")
-    view = st.segmented_control(T("What do you want to do?", "¿Qué quieres hacer?"), ["formulas", "practice", "exam"], key="st_math_v",
+    view = st.segmented_control(T("What do you want to do?", "¿Qué quieres hacer?"), ["formulas", "practice", "exam", "results"], key="st_math_v",
                                 format_func=lambda k: {"formulas": T("Formulas", "Fórmulas"), "practice": T("Practice", "Practicar"),
-                                                       "exam": T("Math exam", "Examen de math")}[k])
+                                                       "exam": T("Math exam", "Examen de math"),
+                                                       "results": T("My results", "Mis resultados")}[k])
     view = view or "formulas"
     if view == "formulas":
         _math_formulas(cat, les)
     elif view == "practice":
         _math_practice(cat, prog, on_change)
+    elif view == "results":
+        _results(cat, prog, on_change, kinds=("mexam", "math"), key="m")
     else:
         _math_exam(cat, prog, on_change)
 
+
+
+RUN_SECTION = {"exam": ("exam", None), "quiz": ("quiz", None), "tf": ("tf", None), "err": ("errors", None),
+               "esc": ("escenario", None), "math": ("math", "practice"), "mexam": ("math", "exam")}
+
+
+def _continue_attempt(prog, on_change, a):
+    """«Mis resultados» → Continuar: make this attempt the open one again and jump to it (button callback)."""
+    rk = a["k"]
+    ss = st.session_state
+    rec = {"t": study_now(), "ids": list(a["ids"]), "answers": dict(a.get("answers") or {}), "t0": int(a["t0"]),
+           "i": next((n for n, q in enumerate(a["ids"]) if not (a.get("answers") or {}).get(q)), len(a["ids"]))}
+    if rk != "mexam":
+        rec["rec"] = []
+    prog.setdefault("runs", {})[rk] = rec
+    _run_load(rk, rec)
+    sec, view = RUN_SECTION.get(rk, ("plan", None))
+    ss.st_sec = sec
+    if view:
+        ss.st_math_v = view
+    on_change()
+
+
+def _when(ms):
+    try:
+        d = datetime.fromtimestamp(int(ms) / 1000, study.TZ)
+    except Exception:
+        return ""
+    h = d.strftime("%I:%M %p").lstrip("0")
+    return f"{d.day}/{d.month}/{d.year} {h} ET"
+
+
+def _results(cat, prog, on_change, kinds=None, key="a"):
+    rows = [a for a in study.attempts_list(prog, kinds) if any(study.q_by_id(cat, q) for q in a["ids"])]
+    hwrite("<p class='bz-st-meta'>" + esc(T(
+        "Every attempt with each answer you picked, saved the moment you pick it (also online, encrypted with your passcode). "
+        "Unfinished ones can be continued.",
+        "Cada intento con cada respuesta que marcaste, guardada en el momento en que la marcas (también en línea, cifrada con tu código). "
+        "Los que no terminaste los puedes continuar.")) + "</p>")
+    if not rows:
+        st.info(T("No attempts saved yet.", "Todavía no hay intentos guardados."))
+        return
+    open_runs = prog.get("runs") or {}
+    for n_, a in enumerate(rows[:40]):
+        en, es_n, _ = RUN_LABELS.get(a["k"], (a["k"], a["k"], a["k"]))
+        answered, ok, total = study.attempt_score(cat, a)
+        state = (T("finished", "terminado") if a.get("done") else T("unfinished", "sin terminar"))
+        note = (" · " + T("recovered", "recuperado")) if a.get("note") == "recuperado" else ""
+        head = T(f"{en.capitalize()} · {_when(a['t0'])} · {answered} of {total} answered · {ok} correct · {state}{note}",
+                 f"{es_n.capitalize()} · {_when(a['t0'])} · {answered} de {total} contestadas · {ok} correctas · {state}{note}")
+        with st.expander(head, expanded=(n_ == 0)):
+            if not a.get("done"):
+                cur = open_runs.get(a["k"]) or {}
+                is_open = not cur.get("gone") and int(cur.get("t0") or 0) == int(a["t0"])
+                st.button(T("Continue this attempt", "Continuar este intento") if not is_open else T("Continue (it is the open one)", "Continuar (es el que está abierto)"),
+                          key=f"stb_res_{key}_{a['k']}_{a['t0']}", type="primary", width="stretch",
+                          on_click=_continue_attempt, args=(prog, on_change, a))
+            lines = []
+            for i, qid in enumerate(a["ids"], 1):
+                q = study.q_by_id(cat, qid)
+                if not q:
+                    continue
+                pick = (a.get("answers") or {}).get(qid) or ""
+                good, correct = study.grade_answer(q, pick)
+                opts = dict(_choices(q))
+                mark = "✅" if (pick and good) else ("➖" if not pick else "❌")
+                mine = f"{pick}) {opts.get(pick, '')}" if pick else T("(no answer)", "(sin responder)")
+                lines.append(f"**{i}. {mark}** " + q.get("stem", "") + "  \n" + T("Your answer: ", "Tu respuesta: ") + mine
+                             + "  \n" + T("Correct: ", "Correcta: ") + f"{correct}) {opts.get(correct, '')}")
+            st.markdown("\n\n".join(lines).replace("$", "\\$"))
 
 
 def render(*, progress, on_change, passcode):
@@ -1437,5 +1535,7 @@ def render(*, progress, on_change, passcode):
         _tutor(cat, prog, on_change)
     elif sec == "errors":
         _errors(cat, prog, on_change)
+    elif sec == "results":
+        _results(cat, prog, on_change)
     else:
         _podcast(cat, prog, on_change, passcode)

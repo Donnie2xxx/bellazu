@@ -127,6 +127,7 @@ def empty_progress():
         "seed_groups": [],
         "runs": {},
         "wrong_log": [],
+        "attempts": [],
     }
 
 
@@ -230,7 +231,70 @@ def norm_progress(d):
                                  for qid, t in list(cleared.items())[:4000] if isinstance(qid, str)}
     out["runs"] = _norm_runs(d.get("runs"))
     out["wrong_log"] = _norm_wrong_log(d.get("wrong_log"))
+    out["attempts"] = _norm_attempts(d.get("attempts"))
     return out
+
+
+ATTEMPTS_MAX = 80
+
+
+def _norm_attempts(raw):
+    """Every attempt (quiz, true/false, mock exam, math practice, math exam...) with each picked answer, kept
+    after it is finished, abandoned or replaced by a new one, so «Mis resultados» can always show it again.
+    Only ids and letters (question text comes from the catalog). One record per (kind, t0); newest last, capped."""
+    out = {}
+    if not isinstance(raw, list):
+        return []
+    for rec in raw[-(ATTEMPTS_MAX * 2):]:
+        if not isinstance(rec, dict) or rec.get("k") not in RUN_KINDS:
+            continue
+        t0 = _int(rec.get("t0"), 0, 10**15, 0)
+        ids = [x[:80] for x in (rec.get("ids") if isinstance(rec.get("ids"), list) else []) if isinstance(x, str)][:300]
+        if not t0 or not ids:
+            continue
+        ans = rec.get("answers") if isinstance(rec.get("answers"), dict) else {}
+        r = {"k": rec["k"], "t0": t0, "t": _int(rec.get("t"), 0, 10**15, t0), "ids": ids,
+             "answers": {k[:80]: str(v or "")[:2] for k, v in list(ans.items())[:300] if isinstance(k, str) and k[:80] in ids},
+             "done": bool(rec.get("done"))}
+        if rec.get("note"):
+            r["note"] = str(rec.get("note"))[:24]
+        key = (r["k"], t0)
+        if key not in out or r["t"] >= out[key]["t"]:
+            out[key] = r
+    rows = sorted(out.values(), key=lambda r: (r["t"], r["t0"]))
+    return rows[-ATTEMPTS_MAX:]
+
+
+def attempt_put(prog, kind, data, done=False, t=None):
+    """Upsert this attempt in prog['attempts'] (called on every saved answer, and at the end with done=True)."""
+    if prog is None or kind not in RUN_KINDS or not data or not data.get("ids") or not data.get("t0"):
+        return None
+    now = int(t or datetime.now(TZ).timestamp() * 1000)
+    lst = prog.setdefault("attempts", [])
+    old = next((a for a in lst if a.get("k") == kind and int(a.get("t0") or 0) == int(data["t0"])), None)
+    rec = {"k": kind, "t0": int(data["t0"]), "t": now, "ids": list(data["ids"]),
+           "answers": {k: v for k, v in (data.get("answers") or {}).items()},
+           "done": bool(done or (old or {}).get("done"))}
+    if old and old.get("note"):
+        rec["note"] = old["note"]
+    lst[:] = [a for a in lst if a is not old] + [rec]
+    del lst[:-ATTEMPTS_MAX]
+    return rec
+
+
+def attempts_list(prog, kinds=None):
+    """Attempts newest first (optionally only some kinds)."""
+    rows = [a for a in (prog.get("attempts") or []) if not kinds or a.get("k") in kinds]
+    return sorted(rows, key=lambda a: (int(a.get("t") or 0), int(a.get("t0") or 0)), reverse=True)
+
+
+def attempt_score(catalog, a):
+    """(answered, correct, total) for an attempt."""
+    ids = a.get("ids") or []
+    ans = a.get("answers") or {}
+    answered = sum(1 for q in ids if ans.get(q))
+    ok = sum(1 for q in ids if ans.get(q) and grade_answer(q_by_id(catalog, q), ans.get(q))[0])
+    return answered, ok, len(ids)
 
 
 WRONG_LOG_MAX = 800
@@ -419,6 +483,7 @@ def merge_progress(a, b):
         x, y = ra.get(kind), rb.get(kind)
         out["runs"][kind] = x if not y else y if not x else (x if int(x.get("t") or 0) >= int(y.get("t") or 0) else y)
     out["wrong_log"] = _norm_wrong_log(list(a.get("wrong_log") or []) + list(b.get("wrong_log") or []))
+    out["attempts"] = _norm_attempts(list(a.get("attempts") or []) + list(b.get("attempts") or []))
     for qid in set(a["errors_cleared"]) | set(b["errors_cleared"]):
         t = max(a["errors_cleared"].get(qid, 0), b["errors_cleared"].get(qid, 0))
         out["errors_cleared"][qid] = t
