@@ -11,7 +11,7 @@ from datetime import datetime
 
 import streamlit as st
 
-from . import study
+from . import study, study_tables
 
 TTS_CSS = """
 .bz-ttsbar {display:flex; gap:8px; flex-wrap:wrap; margin:8px 0 12px}
@@ -509,6 +509,7 @@ RUN_LABELS = {  # rk: (EN noun, ES noun, ES with article)
     "esc": ("scenario practice", "escenario", "un escenario"),
     "math": ("math practice", "práctica de matemáticas", "una práctica de matemáticas"),
     "mexam": ("math exam", "examen de matemáticas", "un examen de matemáticas"),
+    "tabla": ("income-table practice", "práctica de tablas de ingresos", "una práctica de tablas de ingresos"),
 }
 
 
@@ -525,7 +526,7 @@ def _run_resume_card(prog, on_change, rk):
               f"Tienes {es_a} sin terminar: {done_n} de {m} contestadas. Tus respuestas hasta ahora están guardadas."))
     c1, c2 = st.columns(2)
     lbl = T(f"Continue {en} ({done_n} of {m} answered)", f"Continuar {es_n} ({done_n} de {m} contestadas)")
-    if rk not in ("mexam",):
+    if rk not in ("mexam", "tabla"):
         lbl = T(f"Continue {en} (question {n} of {m})", f"Continuar {es_n} (pregunta {n} de {m})")
     if c1.button(lbl, key=f"stb_{rk}_resume", type="primary", width="stretch"):
         _run_load(rk, rec)
@@ -551,6 +552,8 @@ def _run_load(rk, rec):
     if rk == "exam":
         ss.st_exam_end = time.time() + int(rec.get("left") if rec.get("left") is not None else 3600)   # the clock paused while away
         ss.st_exam_over = False
+    if rk == "tabla":
+        _tb_drop_widgets()                          # the typed numbers come back from the saved attempt
     if rk == "mexam":
         for k in [k for k in ss if str(k).startswith("stm_ex_")]:
             ss.pop(k, None)
@@ -1389,6 +1392,223 @@ def _math_exam(cat, prog, on_change):
         st.rerun()
 
 
+# ------------------------------------------------------------------ Tablas de ingresos: NOI y flujo (2026-12-16)
+def _tb_css():
+    hwrite("""<style>
+.bz-tb-tag{display:inline-block;font-size:.78rem;border-radius:99px;padding:2px 10px;margin:2px 0 6px;border:1px solid #F4A7BB;color:#F4A7BB}
+.bz-tb-tag.cl{background:#F4A7BB;color:#1B1B1B;font-weight:600}
+.bz-tb-title{font-size:1.08rem;font-weight:600;line-height:1.35;color:#fff;margin:2px 0 6px}
+.bz-tb-story{border-left:3px solid #F4A7BB;padding:6px 12px;margin:6px 0 10px;color:#EEE;font-size:.95rem;line-height:1.5;background:#1B1B1B;border-radius:0 12px 12px 0}
+.bz-tb-l{font-size:.93rem;line-height:1.3;color:#fff}
+.bz-tb-l .op{display:inline-block;width:1.1rem;color:#F4A7BB;font-weight:700}
+.bz-tb-l .en{display:block;color:#A9A9A9;font-size:.78rem;margin-left:1.1rem}
+.bz-tb-l.sec{margin-top:6px}
+.bz-tb-v{text-align:right;font-variant-numeric:tabular-nums;font-size:1rem;color:#fff;padding-right:4px}
+.bz-tb-l .m-ok{color:#8FE3B5;font-weight:700;margin-left:6px}
+.bz-tb-l .m-no{color:#FF9DB5;font-weight:700;margin-left:6px}
+.bz-tb-sum{font-size:.92rem;margin:8px 0}
+.st-key-bz_tb [data-testid=stVerticalBlock]{gap:.3rem}
+.st-key-bz_tb [data-testid=stHorizontalBlock]{flex-wrap:nowrap !important;gap:.5rem}
+.st-key-bz_tb [data-testid=stColumn]{min-width:0 !important}
+.st-key-bz_tb [data-testid=stElementContainer]:has(.tbm){display:none}
+.st-key-bz_tb [data-testid=stColumn]:has(.tbm-ok) input{border-color:#8FE3B5 !important;box-shadow:0 0 0 1px #8FE3B5}
+.st-key-bz_tb [data-testid=stColumn]:has(.tbm-no) input{border-color:#FF9DB5 !important;box-shadow:0 0 0 1px #FF9DB5}
+.st-key-bz_tb input{text-align:right;font-size:1rem}
+.st-key-bz_tb details summary{font-size:.8rem;padding:.2rem .5rem}
+.st-key-bz_tb details p{font-size:.88rem;line-height:1.45;margin:0 0 .3rem}
+.st-key-bz_tb details{border-color:#2E2E2E}
+</style>""")
+
+
+def _tb_label_html(ex, key, mark="", sec=False):
+    op, es_n, en_n, _short, _p = study_tables.ROWS[key]
+    first, second = (es_n, en_n) if _es() else (en_n, es_n)
+    return (f"<div class='bz-tb-l{' sec' if sec else ''}'><span class='op'>{esc(op) if op else '&nbsp;'}</span>{esc(first)}"
+            f"{mark}<span class='en'>({esc(second)})</span></div>")
+
+
+def _tb_status(ex, data):
+    """Per exercise: ' ' not started, '◐' started, '✅' all correct."""
+    n, ok, tot = study_tables.exercise_score(ex, data.get("answers"))
+    return "✅" if tot and ok == tot else ("◐" if n else "○")
+
+
+def _tb_row(ex, key, data, first_row):
+    ss = st.session_state
+    cid = study_tables.cell_id(ex["id"], key)
+    val = ex["vals"][key]
+    sec = (key in ("PRE", "EFI", "VAL")) and not first_row
+    is_in = key in ex["inputs"]
+    if not is_in:
+        c1, c2 = st.columns([6, 4], vertical_alignment="center")
+        c1.markdown(_tb_label_html(ex, key, sec=sec).replace("$", "&#36;"), unsafe_allow_html=True)
+        c2.markdown(f"<div class='bz-tb-v'>{esc(study_tables.fmt(key, val))}</div>".replace("$", "&#36;"), unsafe_allow_html=True)
+        return
+    wkey = f"stt_{data.get('t0') or 0}_{cid}"
+    if wkey not in ss and data["answers"].get(cid):
+        ss[wkey] = data["answers"][cid]
+    text = ss.get(wkey) or ""
+    res = study_tables.check(key, text, val)
+    cls = "ok" if res is True else "no" if res is False else "nn"
+    mark = {"ok": "<span class='m-ok'>✓</span>", "no": "<span class='m-no'>✗</span>", "nn": ""}[cls]
+    c1, c2 = st.columns([6, 4], vertical_alignment="center")
+    c1.markdown(_tb_label_html(ex, key, mark, sec).replace("$", "&#36;"), unsafe_allow_html=True)
+    c2.markdown(f"<span class='tbm tbm-{cls}'></span>", unsafe_allow_html=True)
+    c2.text_input(f"{study_tables.label(key)}", key=wkey, label_visibility="collapsed",
+                  placeholder="%" if study_tables.is_pct(key) else "$")
+    with st.expander(T("See the step", "Ver paso")):
+        st.markdown(study_tables.step(ex, key).replace("$", "\\$"))
+
+
+def _tb_collect(ex, data):
+    """Save each typed cell the moment it changes (same mechanism as the math exam: study.runs + study.attempts)."""
+    ss = st.session_state
+    changed = False
+    for key in ex["inputs"]:
+        cid = study_tables.cell_id(ex["id"], key)
+        wkey = f"stt_{data.get('t0') or 0}_{cid}"
+        if wkey not in ss:
+            continue
+        v = str(ss.get(wkey) or "").strip()[:16]
+        if data["answers"].get(cid, "") != v:
+            data["answers"][cid] = v
+            changed = True
+    return changed
+
+
+def _tb_drop_widgets():
+    ss = st.session_state
+    for k in [k for k in ss if str(k).startswith("stt_")]:
+        ss.pop(k, None)
+
+
+def _tb_nav(ids, delta):
+    ss = st.session_state
+    cur = ss.get("st_tabla_ex")
+    i = ids.index(cur) if cur in ids else 0
+    ss.st_tabla_ex = ids[max(0, min(len(ids) - 1, i + delta))]
+
+
+def _tb_summary(cat, prog, data):
+    exs = study_tables.exercises(cat)
+    n, ok, tot = study_tables.attempt_score(cat, data)
+    st.success(T(f"Correct cells: {ok} of {tot} ({n} answered)", f"Celdas correctas: {ok} de {tot} ({n} contestadas)"))
+    lines = [f"|{T('Exercise', 'Ejercicio')}|{T('Correct', 'Correctas')}|", "|---|---|"]
+    for k, ex in enumerate(exs, 1):
+        a, o, t = study_tables.exercise_score(ex, data.get("answers"))
+        lines.append(f"|{k}. {ex['title_es']}|{o} / {t}|")
+    st.markdown("\n".join(lines).replace("$", "\\$"))
+
+
+def _math_tablas(cat, prog, on_change):
+    ss = st.session_state
+    exs = study_tables.exercises(cat)
+    if not exs:
+        st.info(T("No income tables in this study catalog yet.", "Todavía no hay tablas de ingresos en este catálogo."))
+        return
+    _tb_css()
+    n_class = sum(1 for e in exs if e["src"] == "clase")
+    hwrite("<p class='bz-st-meta'>" + esc(T(
+        f"{len(exs)} table exercises for income properties: {n_class} from the class and {len(exs) - n_class} to practice. Type the numbers in the boxes next to «=»; "
+        "each one turns ✓ or ✗ and has a «See the step». Every number is saved the moment you type it.",
+        f"{len(exs)} ejercicios con tablas de propiedades que generan ingresos: {n_class} de la clase y {len(exs) - n_class} para practicar. Escribe los números en las casillas junto al «=»; "
+        "cada una se marca ✓ o ✗ y tiene su «Ver paso». Cada número se guarda en el momento en que lo escribes.")) + "</p>")
+    hwrite("<div class='bz-st-box'><div class='k'>" + esc(T("Memory trick", "Truco para recordar")) + "</div>"
+           + "<br>".join(esc(x) for x in study_tables.TRUCO_LINES) + "</div>")
+    data = ss.get("st_tabla")
+    if not data or not data.get("ids"):
+        if _run_resume_card(prog, on_change, "tabla"):
+            st.rerun()
+        if st.button(T("Start income-table practice", "Empezar práctica de tablas"), key="stb_tabla_go", type="primary", width="stretch"):
+            _tb_drop_widgets()
+            ss.st_tabla = {"ids": study_tables.all_cell_ids(cat), "i": 0, "answers": {}, "done": False,
+                           "n": len(exs), "t0": study_now(), "rec": []}
+            _run_put(prog, on_change, "tabla", ss.st_tabla)
+            st.rerun()
+        return
+    if data.get("done"):
+        _tb_summary(cat, prog, data)
+        st.caption(T("This attempt is saved in «My results».", "Este intento queda guardado en «Mis resultados»."))
+        if st.button(T("Do another attempt", "Hacer otro intento"), key="stb_tabla_again", type="primary", width="stretch"):
+            ss.pop("st_tabla", None)
+            _tb_drop_widgets()
+            st.rerun()
+        return
+    ids = [e["id"] for e in exs]
+    if ss.get("st_tabla_ex") not in ids:
+        ss.st_tabla_ex = ids[0]
+    n, ok, tot = study_tables.attempt_score(cat, data)
+    st.caption(T(f"Answered {n} of {tot} · correct {ok}. Each answer is saved as you go.",
+                 f"Contestadas {n} de {tot} · correctas {ok}. Cada respuesta se guarda al momento."))
+    names = {e["id"]: f"{_tb_status(e, data)} {i}. {e.get('short_es') or e['title_es']}" for i, e in enumerate(exs, 1)}
+    with st.container(key="bz_tb"):
+        st.selectbox(T("Exercise", "Ejercicio"), ids, key="st_tabla_ex", format_func=lambda k: names.get(k, k))
+        b1, b2 = st.columns(2)
+        b1.button(T("◀ Previous", "◀ Anterior"), key="stb_tabla_prev", width="stretch", on_click=_tb_nav, args=(ids, -1))
+        b2.button(T("Next ▶", "Siguiente ▶"), key="stb_tabla_next", width="stretch", on_click=_tb_nav, args=(ids, 1))
+        ex = next(e for e in exs if e["id"] == ss.st_tabla_ex)
+        is_class = ex["src"] == "clase"
+        hwrite(f"<span class='bz-tb-tag{' cl' if is_class else ''}'>{esc(ex['tag_es'])}</span>"
+               f"<div class='bz-tb-title'>{esc(ex['title_es'])}</div>")
+        if ex.get("story_es"):
+            hwrite(f"<div class='bz-tb-story'>{esc(ex['story_es'])}</div>")
+        if ex.get("intro_es"):
+            hwrite("<p class='bz-st-meta'>" + esc(ex["intro_es"]) + "</p>")
+        for i, key in enumerate(ex["rows"]):
+            _tb_row(ex, key, data, i == 0)
+        if _tb_collect(ex, data):
+            study.note_activity(prog)
+            _run_put(prog, on_change, "tabla", data)
+        a, o, t = study_tables.exercise_score(ex, data["answers"])
+        if t and o == t:
+            st.success(T("All cells correct in this exercise.", "Todas las casillas de este ejercicio están bien."))
+        else:
+            msg = T("This exercise: %d correct of %d cells." % (o, t), "Este ejercicio: %d correctas de %d casillas." % (o, t))
+            hwrite("<div class='bz-tb-sum'>" + esc(msg) + "</div>")
+    if st.button(T("Finish this attempt", "Terminar este intento"), key="stb_tabla_finish", type="primary", width="stretch"):
+        data["done"] = True
+        study.attempt_put(prog, "tabla", data, done=True)
+        _run_drop(prog, on_change, "tabla")
+        on_change()
+        st.rerun()
+    st.caption(T("Starting a new attempt does not erase this one: it stays in «My results» with every answer.",
+                 "Empezar un intento nuevo no borra este: se queda en «Mis resultados» con todas tus respuestas."))
+    if st.button(T("Start a new attempt", "Empezar un intento nuevo"), key="stb_tabla_new", width="stretch"):
+        ss.pop("st_tabla", None)
+        _tb_drop_widgets()
+        _run_drop(prog, on_change, "tabla")
+        st.rerun()
+
+
+def _tb_attempt_body(cat, a):
+    """«Mis resultados»: each exercise of an income-table attempt, every typed answer vs. the correct one."""
+    seen = []
+    for cid in a["ids"]:
+        e = study_tables.split_cell(cid)[0]
+        if e not in seen:
+            seen.append(e)
+    untouched = []
+    for ex_id in seen:
+        ex = study_tables.by_id(cat, ex_id)
+        if not ex:
+            continue
+        ans = a.get("answers") or {}
+        n, ok, tot = study_tables.exercise_score(ex, ans)
+        if not n:                                   # nothing typed there: one line at the end instead of an empty table
+            untouched.append(ex.get("short_es") or ex["title_es"])
+            continue
+        lines = [f"**{ex['title_es']}** · {ok} / {tot}  ", f"*{ex['tag_es']}*", "",
+                 f"|{T('Row', 'Fila')}|{T('Your answer', 'Tu respuesta')}|{T('Correct', 'Correcta')}||", "|---|---|---|---|"]
+        for k in ex["inputs"]:
+            t = str(ans.get(study_tables.cell_id(ex_id, k)) or "").strip()
+            r = study_tables.check(k, t, ex["vals"][k])
+            lines.append(f"|{study_tables.ROWS[k][3]}|{t or T('(no answer)', '(sin responder)')}|{study_tables.fmt(k, ex['vals'][k])}|"
+                         + ("✅" if r else "➖" if r is None else "❌") + "|")
+        st.markdown("\n".join(lines).replace("$", "\\$"))
+    if untouched:
+        st.caption(T("No answers yet in: ", "Sin respuestas todavía en: ") + " · ".join(untouched))
+
+
 def _math(cat, prog, on_change):
     ss = st.session_state
     les = study.lesson_map(cat).get(study.MATH_LESSON)
@@ -1400,8 +1620,9 @@ def _math(cat, prog, on_change):
         f"Formulas from your math sheet (topics A–H), {cnt} practice problems and a math exam. Everything in Spanish; the buttons follow your language.",
         f"Las fórmulas de tu hoja de matemáticas (temas A–H), {cnt} problemas de práctica y un examen de matemáticas.")) + "</p>")
     ss.setdefault("st_math_v", "formulas")
-    view = st.segmented_control(T("What do you want to do?", "¿Qué quieres hacer?"), ["formulas", "practice", "exam", "results"], key="st_math_v",
+    view = st.segmented_control(T("What do you want to do?", "¿Qué quieres hacer?"), ["formulas", "practice", "tablas", "exam", "results"], key="st_math_v",
                                 format_func=lambda k: {"formulas": T("Formulas", "Fórmulas"), "practice": T("Practice", "Practicar"),
+                                                       "tablas": T("Income tables", "Tablas NOI"),
                                                        "exam": T("Math exam", "Examen de math"),
                                                        "results": T("My results", "Mis resultados")}[k])
     view = view or "formulas"
@@ -1409,15 +1630,17 @@ def _math(cat, prog, on_change):
         _math_formulas(cat, les)
     elif view == "practice":
         _math_practice(cat, prog, on_change)
+    elif view == "tablas":
+        _math_tablas(cat, prog, on_change)
     elif view == "results":
-        _results(cat, prog, on_change, kinds=("mexam", "math"), key="m")
+        _results(cat, prog, on_change, kinds=("mexam", "math", "tabla"), key="m")
     else:
         _math_exam(cat, prog, on_change)
 
 
 
 RUN_SECTION = {"exam": ("exam", None), "quiz": ("quiz", None), "tf": ("tf", None), "err": ("errors", None),
-               "esc": ("escenario", None), "math": ("math", "practice"), "mexam": ("math", "exam")}
+               "esc": ("escenario", None), "math": ("math", "practice"), "mexam": ("math", "exam"), "tabla": ("math", "tablas")}
 
 
 def _continue_attempt(prog, on_change, a):
@@ -1446,8 +1669,14 @@ def _when(ms):
     return f"{d.day}/{d.month}/{d.year} {h} ET"
 
 
+def _attempt_alive(cat, a):
+    if a.get("k") == "tabla":
+        return any(study_tables.by_id(cat, study_tables.split_cell(q)[0]) for q in a["ids"])
+    return any(study.q_by_id(cat, q) for q in a["ids"])
+
+
 def _results(cat, prog, on_change, kinds=None, key="a"):
-    rows = [a for a in study.attempts_list(prog, kinds) if any(study.q_by_id(cat, q) for q in a["ids"])]
+    rows = [a for a in study.attempts_list(prog, kinds) if _attempt_alive(cat, a)]
     hwrite("<p class='bz-st-meta'>" + esc(T(
         "Every attempt with each answer you picked, saved the moment you pick it (also online, encrypted with your passcode). "
         "Unfinished ones can be continued.",
@@ -1471,6 +1700,9 @@ def _results(cat, prog, on_change, kinds=None, key="a"):
                 st.button(T("Continue this attempt", "Continuar este intento") if not is_open else T("Continue (it is the open one)", "Continuar (es el que está abierto)"),
                           key=f"stb_res_{key}_{a['k']}_{a['t0']}", type="primary", width="stretch",
                           on_click=_continue_attempt, args=(prog, on_change, a))
+            if a["k"] == "tabla":
+                _tb_attempt_body(cat, a)
+                continue
             lines = []
             for i, qid in enumerate(a["ids"], 1):
                 q = study.q_by_id(cat, qid)

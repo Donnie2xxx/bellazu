@@ -254,7 +254,7 @@ def _norm_attempts(raw):
             continue
         ans = rec.get("answers") if isinstance(rec.get("answers"), dict) else {}
         r = {"k": rec["k"], "t0": t0, "t": _int(rec.get("t"), 0, 10**15, t0), "ids": ids,
-             "answers": {k[:80]: str(v or "")[:2] for k, v in list(ans.items())[:300] if isinstance(k, str) and k[:80] in ids},
+             "answers": {k[:80]: str(v or "")[:_ans_max(rec["k"])] for k, v in list(ans.items())[:300] if isinstance(k, str) and k[:80] in ids},
              "done": bool(rec.get("done"))}
         if rec.get("note"):
             r["note"] = str(rec.get("note"))[:24]
@@ -290,6 +290,9 @@ def attempts_list(prog, kinds=None):
 
 def attempt_score(catalog, a):
     """(answered, correct, total) for an attempt."""
+    if a.get("k") == "tabla":
+        from . import study_tables
+        return study_tables.attempt_score(catalog, a)
     ids = a.get("ids") or []
     ans = a.get("answers") or {}
     answered = sum(1 for q in ids if ans.get(q))
@@ -356,7 +359,12 @@ def wrong_attempts(prog):
     return rows
 
 
-RUN_KINDS = ("exam", "quiz", "tf", "err", "esc", "math", "mexam")
+RUN_KINDS = ("exam", "quiz", "tf", "err", "esc", "math", "mexam", "tabla")
+ANSWER_MAX = {"tabla": 16}      # letters (A-D) keep 2 chars; the income tables store the typed number (e.g. "-4,000")
+
+
+def _ans_max(kind):
+    return ANSWER_MAX.get(kind, 2)
 
 
 def _norm_runs(raw):
@@ -379,7 +387,7 @@ def _norm_runs(raw):
             continue
         ans = rec.get("answers") if isinstance(rec.get("answers"), dict) else {}
         r = {"t": t, "ids": ids, "i": _int(rec.get("i"), 0, len(ids), 0),
-             "answers": {k[:80]: str(v or "")[:2] for k, v in list(ans.items())[:300] if isinstance(k, str)}}
+             "answers": {k[:80]: str(v or "")[:_ans_max(kind)] for k, v in list(ans.items())[:300] if isinstance(k, str)}}
         if rec.get("left") is not None:
             r["left"] = _int(rec.get("left"), 0, 86400, 0)
         if rec.get("t0"):
