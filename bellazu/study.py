@@ -848,6 +848,17 @@ def official_exam(catalog, prog, seed=None):
     return pick_questions(catalog, prog, kind="mc", n=n, prefer_errors=True, seed=seed)
 
 
+def adelante_mock_exam(catalog):
+    """Adelante Mock Test in exact original order (verbatim from Bella's exam screenshots)."""
+    meta = (catalog or {}).get("mock_adelante") or {}
+    out = []
+    for qid in meta.get("ids") or []:
+        q = q_by_id(catalog, qid)
+        if q:
+            out.append(q)
+    return out
+
+
 def score_pct(ok, total):
     if not total:
         return 0

@@ -724,14 +724,36 @@ def _exam_left():
 def _exam(cat, prog, on_change):
     ss = st.session_state
     ex = cat.get("exam_style") or {}
+    ad_meta = cat.get("mock_adelante") or {}
+    ad_qs = study.adelante_mock_exam(cat)
+    has_ad = bool(ad_qs)
     official_n = min(int(ex.get("questions") or 110), len(study.questions_for(cat, kind="mc")))
-    st.session_state.setdefault("st_exam_mode", "official")
-    mode = st.segmented_control(T("Type", "Tipo"), ["official", "custom"], key="st_exam_mode",
-                                format_func=lambda k: T("Official NJ style", "Examen estilo oficial NJ") if k == "official"
-                                else T("Custom", "Personalizado"))
+    modes = (["adelante", "official", "custom"] if has_ad else ["official", "custom"])
+    if ss.get("st_exam_mode") not in modes:
+        ss["st_exam_mode"] = modes[0]
+    mode = st.segmented_control(
+        T("Type", "Tipo"),
+        modes,
+        key="st_exam_mode",
+        format_func=lambda k: (
+            T("Adelante Mock Test", "Mock Test Adelante") if k == "adelante"
+            else T("Mixed NJ style", "Mixto estilo NJ") if k == "official"
+            else T("Custom", "Personalizado")
+        ),
+    )
+    if mode not in modes:
+        mode = modes[0]
     n = official_n
     minutes = int(ex.get("minutes") or 240)
-    if mode == "custom":
+    lid = None
+    if mode == "adelante":
+        n = len(ad_qs)
+        minutes = int(ad_meta.get("minutes") or 180)
+        st.caption(T(
+            ad_meta.get("note_en") or f"{n} questions in exact exam order, {minutes} minutes, explanations after you finish.",
+            ad_meta.get("note_es") or f"{n} preguntas en el orden exacto del examen, {minutes} minutos, con explicación al terminar.",
+        ))
+    elif mode == "custom":
         lid = _pick_lesson(cat, "st_exam_l", include_all=True)
         opts_n = sorted({10, 25, 50, 75, official_n})
         st.session_state.setdefault("st_exam_n", 25 if 25 in opts_n else opts_n[0])
@@ -739,7 +761,6 @@ def _exam(cat, prog, on_change):
         n = st.select_slider(T("Questions", "Preguntas"), options=opts_n, key="st_exam_n")
         minutes = st.select_slider(T("Minutes", "Minutos"), options=[10, 20, 30, 45, 90, 150, 240], key="st_exam_min")
     else:
-        lid = None
         st.caption(T(
             f"{official_n} mixed multiple-choice questions, {minutes} minutes, explanations after you finish. "
             f"Passing score on the real exam is {ex.get('pass_pct', 70)}% ({ex.get('pass_count', 77)} correct). These are practice items from class notes, not PSI's official bank.",
@@ -770,7 +791,8 @@ def _exam(cat, prog, on_change):
                 pick = data["answers"].get(qid, _MISSING)
                 good, correct = study.grade_answer(q, None if pick is _MISSING else pick)
                 chose = (pick or "—") if pick is not _MISSING else "—"
-                st.markdown(f"**{n_}. {q.get('stem')}**")
+                qnum = q.get("num")
+                st.markdown(f"**#{qnum}. {q.get('stem')}**" if qnum else f"**{n_}. {q.get('stem')}**")
                 if good:
                     st.caption(T(f"Your answer: {chose} · Correct: {correct}", f"Su respuesta: {chose} · Correcta: {correct}"))
                 _show_scenario(cat, q, expanded=False)
@@ -779,7 +801,9 @@ def _exam(cat, prog, on_change):
         if not data and _run_resume_card(prog, on_change, "exam"):
             st.rerun()
         if st.button(T("Start mock exam", "Empezar simulacro"), key="stb_exam_go", type="primary", width="stretch"):
-            if mode == "official":
+            if mode == "adelante":
+                picked = study.adelante_mock_exam(cat)
+            elif mode == "official":
                 picked = study.official_exam(cat, prog)
             else:
                 pool = study.questions_for(cat, lid, "mc")
@@ -811,7 +835,11 @@ def _exam(cat, prog, on_change):
         st.rerun()
         return
     q = study.q_by_id(cat, ids[i])
-    st.caption(T(f"Question {i+1} of {len(ids)}", f"Pregunta {i+1} de {len(ids)}"))
+    qnum = q.get("num") if q else None
+    if qnum:
+        st.caption(T(f"Question {i+1} of {len(ids)} · Exam #{qnum}", f"Pregunta {i+1} de {len(ids)} · #{qnum} del examen"))
+    else:
+        st.caption(T(f"Question {i+1} of {len(ids)}", f"Pregunta {i+1} de {len(ids)}"))
     if not q:
         data["i"] = i + 1
         st.rerun()
